@@ -105,6 +105,7 @@ mod audio_state_tests;
 pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
+mod remote_audio;
 pub mod screenshot;
 
 pub const MILLI1: Duration = Duration::from_millis(1);
@@ -3231,7 +3232,13 @@ impl LoginConfigHandler {
             })
             .into();
         } else if name == "disable-audio" {
-            config.disable_audio.v = !config.disable_audio.v;
+            config.disable_audio.v = !self.remote_audio_policy(&config).is_muted();
+            if self.is_android_windows_remote_desktop(&config) {
+                config.options.insert(
+                    keys::OPTION_ANDROID_WINDOWS_AUDIO_EXPLICIT.to_owned(),
+                    "Y".to_owned(),
+                );
+            }
             option.disable_audio = (if config.disable_audio.v {
                 BoolOption::Yes
             } else {
@@ -3424,7 +3431,9 @@ impl LoginConfigHandler {
         if !view_only && self.get_toggle_option("lock-after-session-end") {
             msg.lock_after_session_end = BoolOption::Yes.into();
         }
-        if self.get_toggle_option("disable-audio") {
+        // Windows sends system audio and voice calls on the same stream. A default
+        // mute is handled locally so an accepted voice call can still play.
+        if self.config.disable_audio.v {
             msg.disable_audio = BoolOption::Yes.into();
         }
         if !view_only && self.get_toggle_option(keys::OPTION_ENABLE_FILE_COPY_PASTE) {
@@ -3469,6 +3478,27 @@ impl LoginConfigHandler {
         }
     }
 
+    fn is_android_windows_remote_desktop(&self, config: &PeerConfig) -> bool {
+        cfg!(target_os = "android")
+            && self.conn_type == ConnType::DEFAULT_CONN
+            && self
+                .peer_info
+                .as_ref()
+                .map_or(config.info.platform.as_str(), |info| info.platform.as_str())
+                == crate::common::PLATFORM_WINDOWS
+    }
+
+    fn remote_audio_policy(&self, config: &PeerConfig) -> remote_audio::RemoteAudioPolicy {
+        // Older configs always wrote the bool, even when the user never chose an option.
+        let explicit_mute = (config.disable_audio.v
+            || config.options.contains_key(keys::OPTION_ANDROID_WINDOWS_AUDIO_EXPLICIT))
+        .then_some(config.disable_audio.v);
+        remote_audio::RemoteAudioPolicy::from_preference(
+            self.is_android_windows_remote_desktop(config),
+            explicit_mute,
+        )
+    }
+
     /// Get the status of a toggle option.
     ///
     /// # Arguments
@@ -3490,7 +3520,7 @@ impl LoginConfigHandler {
         } else if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
             self.config.enable_file_copy_paste.v
         } else if name == "disable-audio" {
-            self.config.disable_audio.v
+            self.remote_audio_policy(&self.config).is_muted()
         } else if name == "disable-clipboard" {
             self.config.disable_clipboard.v
         } else if name == "show-quality-monitor" {

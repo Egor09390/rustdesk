@@ -577,6 +577,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn stop_voice_call(&mut self) {
+        self.voice_call_request_timestamp = None;
         let voice_call_sender = std::mem::replace(&mut self.stop_voice_call_sender, None);
         if let Some(stopper) = voice_call_sender {
             let _ = stopper.send(());
@@ -2480,7 +2481,17 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.handler.lc.read().unwrap().disable_audio.v {
+                    let can_play = {
+                        let lc = self.handler.lc.read().unwrap();
+                        let awaiting_peer_info = cfg!(target_os = "android")
+                            && lc.conn_type == ConnType::DEFAULT_CONN
+                            && !self.is_connected;
+                        !awaiting_peer_info
+                            && lc
+                                .remote_audio_policy(&lc.config)
+                                .allows_playback(self.stop_voice_call_sender.is_some())
+                    };
+                    if can_play {
                         self.audio_sender
                             .send(MediaData::AudioFrame(Box::new(frame)))
                             .ok();
@@ -2542,8 +2553,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         // TODO: maybe we will do a voice call from the peer in the future.
                     } else {
                         log::debug!("The remote has requested to close the voice call");
-                        if let Some(sender) = self.stop_voice_call_sender.take() {
-                            allow_err!(sender.send(()));
+                        let had_call = self.stop_voice_call_sender.is_some()
+                            || self.voice_call_request_timestamp.is_some();
+                        self.stop_voice_call();
+                        if had_call {
                             self.handler.on_voice_call_closed("");
                         }
                     }

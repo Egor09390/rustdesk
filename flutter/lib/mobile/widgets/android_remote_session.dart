@@ -32,8 +32,11 @@ bool? isAndroidVerticalSwipe(Offset first, Offset second,
       (first - second).distance < (first + second).distance / 2;
 }
 
-double androidRemoteMinScale(Size viewport, Size display) =>
-    viewport.isEmpty || display.isEmpty ? 0 : viewport.height / display.height;
+double androidRemoteMinScale(Size viewport, Size display) {
+  if (viewport.isEmpty || display.isEmpty) return 0;
+  return math.min(
+      viewport.width / display.width, viewport.height / display.height);
+}
 
 Offset clampAndroidRemoteOffset(
     Offset offset, Size viewport, Size scaledDisplay) {

@@ -13,13 +13,29 @@ void main() {
     expect(isAndroidVerticalSwipe(const Offset(0, 18), Offset.zero), isNull);
   });
 
-  test('remote image fills the vertical axis when zoomed out', () {
+  test('a tall remote display fits a landscape viewport', () {
     const viewport = Size(800, 600);
     const display = Size(500, 1000);
     final scale = androidRemoteMinScale(viewport, display);
     expect(scale, 0.6);
     expect(clampAndroidRemoteOffset(const Offset(-200, 70), viewport,
         display * scale), const Offset(250, 0));
+  });
+
+  test('zooming out fits the entire remote desktop in either orientation', () {
+    const display = Size(1920, 1080);
+    const portrait = Size(432, 816);
+    const landscape = Size(816, 432);
+
+    final portraitFrame = display * androidRemoteMinScale(portrait, display);
+    final landscapeFrame = display * androidRemoteMinScale(landscape, display);
+    expect(portraitFrame, const Size(432, 243));
+    expect(landscapeFrame, const Size(768, 432));
+    const dragOffset = Offset(-250, 100);
+    expect(clampAndroidRemoteOffset(dragOffset, portrait, portraitFrame),
+        const Offset(0, 286.5));
+    expect(clampAndroidRemoteOffset(dragOffset, landscape, landscapeFrame),
+        const Offset(24, 0));
   });
 
   test('zoomed image stays vertically centered while the cursor tracks sideways', () {
