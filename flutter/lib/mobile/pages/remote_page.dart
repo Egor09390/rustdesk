@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
@@ -724,6 +725,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   Widget _getAndroidBottomAppBar(FfiModel ffiModel) {
+    final keyboard = IconButton(
+      color: Colors.white,
+      icon: const Icon(Icons.keyboard),
+      onPressed: openKeyboard,
+    );
     final controls = [
       IconButton(
         color: Colors.white,
@@ -740,24 +746,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         },
       ),
       if (!ffiModel.viewOnly && ffiModel.keyboard) ...[
-        if (ffiModel.isPeerAndroid)
+        if (ffiModel.isPeerAndroid) ...[
           IconButton(
             color: Colors.white,
             icon: const Icon(Icons.build),
             onPressed: () =>
                 gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI),
-          )
-        else
+          ),
+          keyboard,
+        ] else ...[
+          keyboard,
           IconButton(
             color: Colors.white,
             icon: Icon(ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
             onPressed: () => setState(() => _showGestureHelp = true),
           ),
-        IconButton(
-          color: Colors.white,
-          icon: const Icon(Icons.keyboard),
-          onPressed: openKeyboard,
-        ),
+        ],
       ],
       IconButton(
         color: Colors.white,
@@ -770,44 +774,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ),
     ];
 
-    return BottomAppBar(
-      color: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      padding: EdgeInsets.zero,
-      child: SizedBox(
-        height: 48,
-        child: LayoutBuilder(builder: (context, constraints) {
-          final buttonWidth =
-              (constraints.maxWidth / (controls.length + 3)).clamp(0.0, 48.0);
-          final arrowRight =
-              (constraints.maxWidth - (controls.length + 2) * buttonWidth) / 4;
-          return Stack(
-            alignment: Alignment.center,
-            children: [
-              if (_showBar)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final button in controls)
-                      SizedBox(width: buttonWidth.toDouble(), child: button),
-                  ],
-                ),
-              Positioned(
-                right: arrowRight,
-                width: buttonWidth.toDouble(),
-                child: Obx(() => IconButton(
-                      color: Colors.white,
-                      icon: Icon(_showBar ? Icons.expand_more : Icons.expand_less),
-                      onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                          ? null
-                          : () => setState(() => _showBar = !_showBar),
-                    )),
-              ),
-            ],
-          );
-        }),
-      ),
+    return AndroidRemoteToolbar(
+      controls: controls,
+      expanded: _showBar,
+      toggle: Obx(() => IconButton(
+            color: Colors.white,
+            icon: Icon(_showBar ? Icons.expand_more : Icons.expand_less),
+            onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                ? null
+                : () => setState(() => _showBar = !_showBar),
+          )),
     );
   }
 

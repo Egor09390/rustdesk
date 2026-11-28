@@ -1,8 +1,80 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_toolbar.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final width in [280.0, 384.0, 720.0]) {
+    testWidgets('Android toolbar separates the menu and arrow at width $width',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 640);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      var menuTaps = 0;
+      var expanded = true;
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(useMaterial3: false),
+        home: StatefulBuilder(builder: (context, setState) {
+          return Scaffold(
+            bottomNavigationBar: Stack(
+              alignment: Alignment.bottomCenter,
+              children: [
+                AndroidRemoteToolbar(
+                  expanded: expanded,
+                  controls: [
+                    for (final icon in [
+                      Icons.clear,
+                      Icons.tv,
+                      Icons.keyboard,
+                      Icons.mouse,
+                      Icons.more_vert,
+                    ])
+                      IconButton(
+                        icon: Icon(icon),
+                        onPressed:
+                            icon == Icons.more_vert ? () => menuTaps++ : null,
+                      ),
+                  ],
+                  toggle: IconButton(
+                    icon:
+                        Icon(expanded ? Icons.expand_more : Icons.expand_less),
+                    onPressed: () => setState(() => expanded = !expanded),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }),
+      ));
+
+      final viewport = tester.getRect(find.byType(Scaffold));
+      final first =
+          tester.getRect(find.widgetWithIcon(IconButton, Icons.clear));
+      final menu = find.widgetWithIcon(IconButton, Icons.more_vert);
+      final last = tester.getRect(menu);
+      final collapse = find.widgetWithIcon(IconButton, Icons.expand_more);
+      final arrow = tester.getRect(collapse);
+      expect(last.right, lessThan(arrow.left));
+      expect((first.left + last.right) / 2, closeTo(viewport.center.dx, 0.01));
+      expect(arrow.center.dx, closeTo((last.right + viewport.right) / 2, 0.01));
+
+      await tester.tap(menu);
+      expect(menuTaps, 1);
+      expect(expanded, isTrue);
+      await tester.tap(collapse);
+      await tester.pump();
+      expect(menu, findsNothing);
+      final expand = find.widgetWithIcon(IconButton, Icons.expand_less);
+      expect(tester.getCenter(expand), arrow.center);
+
+      await tester.tap(expand);
+      await tester.pump();
+      expect(menu, findsOneWidget);
+    });
+  }
+
   test('vertical motion scrolls and opposing motion keeps pinch zoom', () {
     expect(isAndroidVerticalSwipe(const Offset(1, 18), const Offset(2, 16)),
         isTrue);
