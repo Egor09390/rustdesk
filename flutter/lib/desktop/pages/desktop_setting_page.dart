@@ -42,6 +42,7 @@ const double _kContentFontSize = 15;
 const Color _accentColor = MyTheme.accent;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
+const String _kHideTrayWhenIdle = 'allow-hide-tray-when-idle';
 
 class _TabInfo {
   late final SettingsTabKey key;
@@ -543,6 +544,16 @@ class _GeneralState extends State<_General> {
         ),
       if (!isWeb && !outgoingOnly)
         _OptionCheckBox(context, 'Adaptive bitrate', kOptionEnableAbr),
+      if (isWindows &&
+          !outgoingOnly &&
+          bind.mainIsInstalled() &&
+          bind.mainGetBuildinOption(key: 'hide-tray') != 'Y')
+        _OptionCheckBox(
+          context,
+          'Hide tray icon when idle',
+          _kHideTrayWhenIdle,
+          isServer: false,
+        ),
       if (!isWeb) wallpaper(),
       if (!isWeb && !incomingOnly) ...[
         _OptionCheckBox(

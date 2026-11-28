@@ -16,6 +16,8 @@ import 'package:flutter_hbb/desktop/screen/desktop_port_forward_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
+import 'package:flutter_hbb/desktop/widgets/windows_cm_presentation.dart';
+import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -291,7 +293,12 @@ void runConnectionManagerScreen() async {
   );
   final hide = await bind.cmGetConfig(name: "hide_cm") == 'true';
   gFFI.serverModel.hideCm = hide;
-  if (hide) {
+  if (isWindows) {
+    await windowManager.setMinimizable(false);
+  }
+  if (usesCompactWindowsCm) {
+    await _startCompactWindowsCm();
+  } else if (hide) {
     await hideCmWindow(isStartup: true);
   } else {
     await showCmWindow(isStartup: true);
@@ -302,11 +309,92 @@ void runConnectionManagerScreen() async {
 }
 
 bool _isCmReadyToShow = false;
+bool get usesCompactWindowsCm => isWindows && !gFFI.serverModel.hideCm;
+
+final windowsCmPresentationState =
+    ValueNotifier<WindowsCmPresentation>(WindowsCmPresentation.idle);
+const _windowsCmCompactSize = Size(365, 84);
+bool _windowsCmDetailsRequested = false;
+Future<void> _windowsCmRefresh = Future<void>.value();
+
+Future<void> _startCompactWindowsCm() async {
+  await windowManager.waitUntilReadyToShow(
+    getHiddenTitleBarWindowOptions(
+      size: _windowsCmCompactSize,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+    ),
+  );
+  _isCmReadyToShow = true;
+  gFFI.serverModel.addListener(refreshCompactWindowsCm);
+  gFFI.chatModel.addListener(refreshCompactWindowsCm);
+  await refreshCompactWindowsCm();
+}
+
+Future<void> setWindowsCmDetails(bool show) {
+  _windowsCmDetailsRequested = show;
+  return refreshCompactWindowsCm();
+}
+
+Future<void> refreshCompactWindowsCm() {
+  _windowsCmRefresh = _windowsCmRefresh.then((_) async {
+    if (!_isCmReadyToShow) return;
+    final clients = gFFI.serverModel.clients;
+    final hasAuthorizedClient =
+        clients.any((c) => c.authorized && !c.disconnected);
+    if (!hasAuthorizedClient) _windowsCmDetailsRequested = false;
+    final mode = windowsCmPresentation(
+      hasClients: clients.isNotEmpty,
+      hasAuthorizedClient: hasAuthorizedClient,
+      requiresAttention: clients.any(
+        (c) => !c.disconnected && (!c.authorized || c.incomingVoiceCall),
+      ),
+      sidePageOpen: gFFI.chatModel.isShowCMSidePage,
+      detailsRequested: _windowsCmDetailsRequested,
+    );
+    final previous = windowsCmPresentationState.value;
+    if (previous == mode) return;
+    if (mode == WindowsCmPresentation.idle) {
+      await windowManager.hide();
+      windowsCmPresentationState.value = mode;
+      return;
+    }
+
+    final compact = mode == WindowsCmPresentation.compact;
+    final size = switch (mode) {
+      WindowsCmPresentation.compact => _windowsCmCompactSize,
+      WindowsCmPresentation.sidePage => kConnectionManagerWindowSizeOpenChat,
+      _ => kConnectionManagerWindowSizeClosedChat,
+    };
+    final alignment = compact || mode == WindowsCmPresentation.details
+        ? Alignment.bottomLeft
+        : Alignment.topRight;
+    await setWindowsCmWindowBounds(size, alignment: alignment);
+    windowsCmPresentationState.value = mode;
+    if (previous == WindowsCmPresentation.idle) {
+      try {
+        await windowManager.show(inactive: compact);
+      } catch (_) {
+        windowsCmPresentationState.value = previous;
+        rethrow;
+      }
+    } else if (mode == WindowsCmPresentation.approval ||
+        mode == WindowsCmPresentation.sidePage) {
+      await windowManager.focus();
+    }
+  }).catchError((Object error) {
+    debugPrint('Failed to update the Windows connection manager: $error');
+  });
+  return _windowsCmRefresh;
+}
 
 showCmWindow({bool isStartup = false}) async {
+  if (usesCompactWindowsCm) return refreshCompactWindowsCm();
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
+        size: kConnectionManagerWindowSizeClosedChat,
+        alwaysOnTop: true,
+        skipTaskbar: isWindows);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
     await Future.wait([
@@ -331,9 +419,10 @@ showCmWindow({bool isStartup = false}) async {
 }
 
 hideCmWindow({bool isStartup = false}) async {
+  if (usesCompactWindowsCm) return refreshCompactWindowsCm();
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat);
+        size: kConnectionManagerWindowSizeClosedChat, skipTaskbar: isWindows);
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
@@ -402,7 +491,8 @@ WindowOptions getHiddenTitleBarWindowOptions(
     {bool isMainWindow = false,
     Size? size,
     bool center = false,
-    bool? alwaysOnTop}) {
+    bool? alwaysOnTop,
+    bool skipTaskbar = false}) {
   var defaultTitleBarStyle = TitleBarStyle.hidden;
   // we do not hide titlebar on win7 because of the frame overflow.
   if (kUseCompatibleUiMode) {
@@ -412,7 +502,7 @@ WindowOptions getHiddenTitleBarWindowOptions(
     size: size,
     center: center,
     backgroundColor: (isMacOS && isMainWindow) ? null : Colors.transparent,
-    skipTaskbar: false,
+    skipTaskbar: skipTaskbar,
     titleBarStyle: defaultTitleBarStyle,
     alwaysOnTop: alwaysOnTop,
   );

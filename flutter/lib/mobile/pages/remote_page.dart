@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
@@ -91,6 +92,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
+  double _androidScrollSensitivity = kDefaultAndroidScrollSensitivity;
   String _value = '';
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
@@ -122,6 +124,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (isAndroid) {
+      _androidScrollSensitivity = androidScrollSensitivityFromOption(
+        bind.mainGetLocalOption(key: kAndroidScrollSensitivityOption),
+      );
+    }
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -484,7 +491,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
-      : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
+      : ((_showBar || isAndroid) && gFFI.ffiModel.pi.displays.isNotEmpty
           ? getBottomAppBar()
           : Offstage());
 
@@ -492,7 +499,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    final showActionButton =
+        (!isAndroid && !_showBar) || keyboardIsVisible || _showGestureHelp;
+    final remoteBackground = isAndroid ? Colors.black : MyTheme.canvasColor;
 
     return WillPopScope(
       onWillPop: () async {
@@ -500,6 +509,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         return false;
       },
       child: Scaffold(
+          backgroundColor: isAndroid ? Colors.black : null,
+          extendBody: isAndroid && !_showGestureHelp,
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
@@ -514,7 +525,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         : Icons.expand_less,
                     color: Colors.white,
                   ),
-                  backgroundColor: MyTheme.accent,
+                  backgroundColor:
+                      isAndroid ? Colors.transparent : MyTheme.accent,
+                  elevation: isAndroid ? 0 : null,
+                  highlightElevation: isAndroid ? 0 : null,
                   onPressed: () {
                     setState(() {
                       if (keyboardIsVisible) {
@@ -534,14 +548,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 children: [
                   gFFI.ffiModel.pi.isSet.isTrue &&
                           gFFI.ffiModel.waitForFirstImage.isTrue
-                      ? emptyOverlay(MyTheme.canvasColor)
+                      ? emptyOverlay(remoteBackground)
                       : () {
                           gFFI.ffiModel.tryShowAndroidActionsOverlay();
                           return Offstage();
                         }(),
                   _bottomWidget(),
                   gFFI.ffiModel.pi.isSet.isFalse
-                      ? emptyOverlay(MyTheme.canvasColor)
+                      ? emptyOverlay(remoteBackground)
                       : Offstage(),
                 ],
               )),
@@ -554,6 +568,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     child: isWebDesktop
                         ? getBodyForDesktopWithListener()
                         : SafeArea(
+                            top: !isAndroid ||
+                                MediaQuery.orientationOf(context) ==
+                                    Orientation.portrait,
+                            bottom: !isAndroid || _showGestureHelp,
                             child:
                                 OrientationBuilder(builder: (ctx, orientation) {
                               if (_currentOrientation != orientation) {
@@ -565,12 +583,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 });
                               }
                               return Container(
-                                color: MyTheme.canvasColor,
+                                color: remoteBackground,
                                 child: inputModel.isPhysicalMouse.value
                                     ? getBodyForMobile()
                                     : RawTouchGestureDetectorRegion(
                                         child: getBodyForMobile(),
                                         ffi: gFFI,
+                                        androidTwoFingerScroll: isAndroid,
+                                        androidScrollSensitivity:
+                                            _androidScrollSensitivity,
                                       ),
                               );
                             }),
@@ -604,6 +625,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
+    if (isAndroid) return _getAndroidBottomAppBar(ffiModel);
     return BottomAppBar(
       elevation: 10,
       color: MyTheme.accent,
@@ -701,6 +723,105 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _getAndroidBottomAppBar(FfiModel ffiModel) {
+    final controls = [
+      IconButton(
+        color: Colors.white,
+        icon: const Icon(Icons.clear),
+        onPressed: () => clientClose(sessionId, gFFI),
+      ),
+      IconButton(
+        color: Colors.white,
+        icon: const Icon(Icons.tv),
+        onPressed: () {
+          setState(() => _showEdit = false);
+          showOptions(context, widget.id, gFFI.dialogManager,
+              onCalls: _openAndroidCalls);
+        },
+      ),
+      if (!ffiModel.viewOnly && ffiModel.keyboard) ...[
+        if (ffiModel.isPeerAndroid)
+          IconButton(
+            color: Colors.white,
+            icon: const Icon(Icons.build),
+            onPressed: () =>
+                gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI),
+          )
+        else
+          IconButton(
+            color: Colors.white,
+            icon: Icon(ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
+            onPressed: () => setState(() => _showGestureHelp = true),
+          ),
+        IconButton(
+          color: Colors.white,
+          icon: const Icon(Icons.keyboard),
+          onPressed: openKeyboard,
+        ),
+      ],
+      IconButton(
+        color: Colors.white,
+        icon: const Icon(Icons.more_vert),
+        tooltip: translate('Control Actions'),
+        onPressed: () {
+          setState(() => _showEdit = false);
+          showActions(widget.id);
+        },
+      ),
+    ];
+
+    return BottomAppBar(
+      color: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      padding: EdgeInsets.zero,
+      child: SizedBox(
+        height: 48,
+        child: LayoutBuilder(builder: (context, constraints) {
+          final buttonWidth =
+              (constraints.maxWidth / (controls.length + 3)).clamp(0.0, 48.0);
+          final arrowRight =
+              (constraints.maxWidth - (controls.length + 2) * buttonWidth) / 4;
+          return Stack(
+            alignment: Alignment.center,
+            children: [
+              if (_showBar)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final button in controls)
+                      SizedBox(width: buttonWidth.toDouble(), child: button),
+                  ],
+                ),
+              Positioned(
+                right: arrowRight,
+                width: buttonWidth.toDouble(),
+                child: Obx(() => IconButton(
+                      color: Colors.white,
+                      icon: Icon(_showBar ? Icons.expand_more : Icons.expand_less),
+                      onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                          ? null
+                          : () => setState(() => _showBar = !_showBar),
+                    )),
+              ),
+            ],
+          );
+        }),
+      ),
+    );
+  }
+
+  Future<void> _openAndroidCalls() async {
+    final supportsVoice =
+        await gFFI.invokeMethod('get_value', 'KEY_IS_SUPPORT_VOICE_CALL');
+    if (!mounted) return;
+    if (supportsVoice == true) {
+      showChatOptions(widget.id);
+    } else {
+      onPressedTextChat(widget.id);
+    }
+  }
+
   bool get showCursorPaint =>
       !gFFI.ffiModel.isPeerAndroid &&
       !gFFI.canvasModel.cursorEmbedded &&
@@ -708,7 +829,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getBodyForMobile() {
     return Container(
-        color: MyTheme.canvasColor,
+        color: isAndroid ? Colors.black : MyTheme.canvasColor,
         child: Stack(children: () {
           final paints = [
             ImagePaint(ffiModel: gFFI.ffiModel),
@@ -827,6 +948,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final y = size.height;
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
+    if (isAndroid && !gFFI.ffiModel.isPeerAndroid) {
+      final language = bind.mainGetLocalOption(key: kCommConfKeyLang);
+      final useRussian = language == 'ru' ||
+          (language.isEmpty &&
+              WidgetsBinding.instance.platformDispatcher.locale.languageCode ==
+                  'ru');
+      final label =
+          useRussian ? 'Чувствительность прокрутки' : 'Scroll sensitivity';
+      menus.insert(
+        0,
+        TTextMenu(
+          child: Text(label),
+          onPressed: () => _showAndroidScrollSensitivityDialog(label),
+        ),
+      );
+    }
 
     final List<PopupMenuEntry<int>> more = [
       ...mobileActionMenus
@@ -859,6 +996,52 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         }
       }
     }();
+  }
+
+  Future<void> _showAndroidScrollSensitivityDialog(String title) async {
+    var sensitivity = _androidScrollSensitivity;
+    final selected = await showDialog<double>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final valueLabel = '${(sensitivity * 100).round()}%';
+          return AlertDialog(
+            title: Text(title),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Slider(
+                  value: sensitivity,
+                  min: kMinAndroidScrollSensitivity,
+                  max: kMaxAndroidScrollSensitivity,
+                  divisions: 15,
+                  label: valueLabel,
+                  onChanged: (value) =>
+                      setDialogState(() => sensitivity = value),
+                ),
+                Text(valueLabel),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(translate('Cancel')),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(sensitivity),
+                child: Text(translate('Apply')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() => _androidScrollSensitivity = selected);
+    await bind.mainSetLocalOption(
+      key: kAndroidScrollSensitivityOption,
+      value: selected.toString(),
+    );
   }
 
   void _registerMobileChatShortcut() {
@@ -1279,7 +1462,8 @@ class CursorPaint extends StatelessWidget {
 }
 
 void showOptions(
-    BuildContext context, String id, OverlayDialogManager dialogManager) async {
+    BuildContext context, String id, OverlayDialogManager dialogManager,
+    {VoidCallback? onCalls}) async {
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -1460,6 +1644,17 @@ void showOptions(
     }
 
     var popupDialogMenus = List<Widget>.empty(growable: true);
+    if (onCalls != null) {
+      popupDialogMenus.add(ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: Text('${translate('Text chat')} / ${translate('Voice call')}'),
+        onTap: () {
+          close();
+          onCalls();
+        },
+      ));
+    }
     final resolution = getResolutionMenu(gFFI, id);
     if (resolution != null) {
       popupDialogMenus.add(ListTile(

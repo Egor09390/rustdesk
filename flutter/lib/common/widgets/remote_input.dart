@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
@@ -62,6 +63,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
   final bool isCamera;
+  final bool androidTwoFingerScroll;
+  final double androidScrollSensitivity;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -69,6 +72,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.child,
     required this.ffi,
     this.isCamera = false,
+    this.androidTwoFingerScroll = false,
+    this.androidScrollSensitivity = kDefaultAndroidScrollSensitivity,
   });
 
   @override
@@ -91,6 +96,7 @@ class _RawTouchGestureDetectorRegionState
   // Timestamp of the last long press event.
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
+  double _androidWheelRemainder = 0;
   double _scale = 1;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
@@ -449,7 +455,7 @@ class _RawTouchGestureDetectorRegionState
   // scale + pan event
   onTwoFingerScaleStart(ScaleStartDetails d) {
     _lastTapDownDetails = null;
-    if (isNotTouchBasedDevice()) {
+    if (isNotTouchBasedDevice() && !widget.androidTwoFingerScroll) {
       return;
     }
     if (isSpecialHoldDragActive) {
@@ -459,7 +465,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTwoFingerScaleUpdate(ScaleUpdateDetails d) async {
-    if (isNotTouchBasedDevice()) {
+    if (isNotTouchBasedDevice() && !widget.androidTwoFingerScroll) {
       return;
     }
 
@@ -488,15 +494,19 @@ class _RawTouchGestureDetectorRegionState
       }
     } else {
       // mobile
+      if (isAndroid && !widget.isCamera && (d.scale <= 0 || d.scale == _scale)) {
+        return;
+      }
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
       _scale = d.scale;
+      if (isAndroid && !widget.isCamera) return;
       ffi.canvasModel.panX(d.focalPointDelta.dx);
       ffi.canvasModel.panY(d.focalPointDelta.dy);
     }
   }
 
   onTwoFingerScaleEnd(ScaleEndDetails d) async {
-    if (isNotTouchBasedDevice()) {
+    if (isNotTouchBasedDevice() && !widget.androidTwoFingerScroll) {
       return;
     }
     if ((isDesktop || isWebDesktop)) {
@@ -514,6 +524,22 @@ class _RawTouchGestureDetectorRegionState
     if (!isSpecialHoldDragActive) {
       await inputModel.sendMouse('up', MouseButtons.left);
     }
+  }
+
+  void _onAndroidWheelStart(DragStartDetails _) {
+    _lastTapDownDetails = null;
+    _androidWheelRemainder = 0;
+  }
+
+  void _onAndroidWheelUpdate(DragUpdateDetails details) {
+    if (ffiModel.viewOnly) return;
+    const logicalPixelsPerTick = 12;
+    _androidWheelRemainder +=
+        details.delta.dy * widget.androidScrollSensitivity / logicalPixelsPerTick;
+    final ticks = _androidWheelRemainder.truncate();
+    if (ticks == 0) return;
+    _androidWheelRemainder -= ticks;
+    inputModel.scroll(ticks.clamp(-8, 8).toInt());
   }
 
   get onHoldDragCancel => null;
@@ -585,7 +611,15 @@ class _RawTouchGestureDetectorRegionState
           ..onTwoFingerScaleStart = onTwoFingerScaleStart
           ..onTwoFingerScaleUpdate = onTwoFingerScaleUpdate
           ..onTwoFingerScaleEnd = onTwoFingerScaleEnd
-          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
+          ..androidTouchGestures = widget.androidTwoFingerScroll
+          ..androidScrollSensitivity = widget.androidScrollSensitivity
+          ..onTwoFingerVerticalDragStart = _onAndroidWheelStart
+          ..onTwoFingerVerticalDragUpdate = widget.androidTwoFingerScroll
+              ? (ffiModel.isPeerAndroid ? null : _onAndroidWheelUpdate)
+              : null
+          ..onThreeFingerVerticalDragUpdate = widget.androidTwoFingerScroll
+              ? null
+              : onThreeFingerVerticalDragUpdate;
       }),
     };
   }

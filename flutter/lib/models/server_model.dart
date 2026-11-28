@@ -586,10 +586,12 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
+      if (!hideCm && !(desktopType == DesktopType.cm && usesCompactWindowsCm)) {
+        windowOnTop(null);
+      }
     });
-    // Only do the hidden task when on Desktop.
-    if (client.authorized && isDesktop) {
+    // The Windows manager has no taskbar button to restore it from.
+    if (client.authorized && isDesktop && !isWindows) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
         if (!hideCm) windowManager.minimize();
         cmHiddenTimer = null;

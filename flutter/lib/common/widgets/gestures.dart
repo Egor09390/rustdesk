@@ -2,11 +2,13 @@ import 'dart:async';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
 
 enum GestureState {
   none,
   oneFingerPan,
   twoFingerScale,
+  twoFingerVerticalDrag,
   threeFingerVerticalDrag
 }
 
@@ -31,6 +33,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   GestureScaleStartCallback? onTwoFingerScaleStart;
   GestureScaleUpdateCallback? onTwoFingerScaleUpdate;
   GestureScaleEndCallback? onTwoFingerScaleEnd;
+  bool androidTouchGestures = false;
+  double androidScrollSensitivity = kDefaultAndroidScrollSensitivity;
+  GestureDragStartCallback? onTwoFingerVerticalDragStart;
+  GestureDragUpdateCallback? onTwoFingerVerticalDragUpdate;
 
   // threeFingerVerticalDrag
   GestureDragStartCallback? onThreeFingerVerticalDragStart;
@@ -39,12 +45,103 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   var _currentState = GestureState.none;
   Timer? _debounceTimer;
+  final _androidTouches = <int, Offset>{};
+  List<Offset> _androidTouchOrigins = [];
+  bool? _androidVerticalSwipe;
+  bool _androidHadMultitouch = false;
+  Duration _androidTouchChangedAt = Duration.zero;
+  Duration _androidTouchUpdatedAt = Duration.zero;
+  double _androidPinchStartScale = 1.0;
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (androidTouchGestures && event.kind == PointerDeviceKind.touch) {
+      _androidTouchUpdatedAt = event.timeStamp;
+      if (event is PointerMoveEvent) {
+        _androidTouches[event.pointer] = event.localPosition;
+      } else if (event is PointerDownEvent ||
+          event is PointerUpEvent ||
+          event is PointerCancelEvent) {
+        if (event is PointerDownEvent) {
+          if (_androidTouches.isEmpty) _androidHadMultitouch = false;
+          _androidTouches[event.pointer] = event.localPosition;
+        } else {
+          _androidTouches.remove(event.pointer);
+        }
+        _androidTouchOrigins = _androidTouches.values.toList();
+        _androidVerticalSwipe = null;
+        _androidHadMultitouch |= _androidTouches.length >= 2;
+        _androidTouchChangedAt = event.timeStamp;
+      }
+    }
+    super.handleEvent(event);
+  }
+
+  void _updateAndroidTwoFingerGesture(ScaleUpdateDetails details) {
+    if (details.pointerCount != 2 ||
+        _androidTouches.length != 2 ||
+        _androidTouchOrigins.length != 2) return;
+
+    var scrollDelta = details.focalPointDelta;
+    if (_androidVerticalSwipe == null) {
+      final first = _androidTouches.values.first - _androidTouchOrigins.first;
+      final second = _androidTouches.values.last - _androidTouchOrigins.last;
+      final swipe = isAndroidVerticalSwipe(first, second,
+          allowAnchoredPinch:
+              _androidTouchUpdatedAt - _androidTouchChangedAt >=
+                  const Duration(milliseconds: 65));
+      if (swipe == null) return;
+      _androidVerticalSwipe = swipe && onTwoFingerVerticalDragUpdate != null;
+      if (_androidVerticalSwipe == true) {
+        _currentState = GestureState.twoFingerVerticalDrag;
+        scrollDelta = Offset.zero;
+        onTwoFingerVerticalDragStart?.call(DragStartDetails(
+            globalPosition: details.focalPoint,
+            localPosition: details.localFocalPoint));
+      } else {
+        if (details.scale <= 0) {
+          _androidVerticalSwipe = null;
+          return;
+        }
+        // Once classified, start from the current span to avoid a zoom jump.
+        _androidPinchStartScale = details.scale;
+        _currentState = GestureState.none;
+        onTwoFingerStartDebounce(details);
+      }
+    }
+
+    if (_androidVerticalSwipe == true) {
+      onTwoFingerVerticalDragUpdate!(DragUpdateDetails(
+          globalPosition: details.focalPoint,
+          localPosition: details.localFocalPoint,
+          delta: scrollDelta));
+    } else {
+      onTwoFingerScaleUpdate?.call(ScaleUpdateDetails(
+          focalPoint: details.focalPoint,
+          localFocalPoint: details.localFocalPoint,
+          focalPointDelta: details.focalPointDelta,
+          scale: details.scale / _androidPinchStartScale,
+          pointerCount: details.pointerCount));
+    }
+  }
 
   void _init() {
     debugPrint("CustomTouchGestureRecognizer init");
     // onStart = (d) {};
     onUpdate = (d) {
       _debounceTimer?.cancel();
+      if (androidTouchGestures &&
+          _androidTouches.isNotEmpty &&
+          !isSpecialHoldDragActive) {
+        if (d.pointerCount >= 2) {
+          _updateAndroidTwoFingerGesture(d);
+          return;
+        }
+        // A trailing finger after a pinch/scroll must not drag the cursor.
+        if (_androidHadMultitouch ||
+            _androidTouchUpdatedAt - _androidTouchChangedAt <
+                androidSecondFingerGrace(androidScrollSensitivity)) return;
+      }
       if (d.pointerCount == 1 && _currentState != GestureState.oneFingerPan) {
         onOneFingerStartDebounce(d);
       } else if (d.pointerCount == 2 &&
@@ -105,6 +202,8 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
             return;
           }
           break;
+        case GestureState.twoFingerVerticalDrag:
+          break;
         case GestureState.threeFingerVerticalDrag:
           debugPrint("ThreeFingerState.vertical onEnd");
           if (onThreeFingerVerticalDragEnd != null) {
@@ -113,6 +212,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
           break;
         default:
           break;
+      }
+      if (androidTouchGestures) {
+        _currentState = GestureState.none;
+        return;
       }
       _debounceTimer = Timer(Duration(milliseconds: 200), () {
         _currentState = GestureState.none;
@@ -173,6 +276,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   @override
   void rejectGesture(int pointer) {
+    if (_androidTouches.remove(pointer) != null) {
+      _androidTouchOrigins = _androidTouches.values.toList();
+      _androidVerticalSwipe = null;
+    }
     super.rejectGesture(pointer);
     switch (_currentState) {
       case GestureState.oneFingerPan:

@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -2449,6 +2450,10 @@ class CanvasModel with ChangeNotifier {
   }
 
   _resetCanvasOffset(int displayWidth, int displayHeight) {
+    if (_hasAndroidViewport) {
+      _centerAndroidCanvas(Size(displayWidth.toDouble(), displayHeight.toDouble()));
+      return;
+    }
     _x = (size.width - displayWidth * _scale) / 2;
     _y = (size.height - displayHeight * _scale) / 2;
     if (isMobile) {
@@ -2568,7 +2573,7 @@ class CanvasModel with ChangeNotifier {
       if (dw > size.width) {
         dxOffset = (x - dw * (x / size.width) - _x).toInt();
       }
-      if (dh > size.height) {
+      if (dh > size.height && !_hasAndroidViewport) {
         dyOffset = (y - dh * (y / size.height) - _y).toInt();
       }
     } catch (e) {
@@ -2710,6 +2715,13 @@ class CanvasModel with ChangeNotifier {
 
   panX(double dx) {
     _x += dx;
+    if (_hasAndroidViewport) {
+      _x = clampAndroidRemoteOffset(
+        Offset(_x, _y),
+        size,
+        _androidDisplaySize * _scale,
+      ).dx;
+    }
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
@@ -2726,6 +2738,7 @@ class CanvasModel with ChangeNotifier {
   }
 
   panY(double dy) {
+    if (_hasAndroidViewport) return;
     _y += dy;
     if (isMobile) {
       isMobileCanvasChanged = true;
@@ -2736,6 +2749,14 @@ class CanvasModel with ChangeNotifier {
   // mobile only
   updateScale(double v, Offset focalPoint) {
     if (parent.target?.imageModel.image == null) return;
+    if (_hasAndroidViewport) {
+      updateSize();
+      _scale = min(_scale * v, parent.target?.imageModel.maxScale ?? 1.0);
+      _centerAndroidCanvas(_androidDisplaySize);
+      isMobileCanvasChanged = true;
+      notifyListeners();
+      return;
+    }
     final s = _scale;
     _scale *= v;
     final maxs = parent.target?.imageModel.maxScale ?? 1;
@@ -2753,6 +2774,19 @@ class CanvasModel with ChangeNotifier {
       isMobileCanvasChanged = true;
     }
     notifyListeners();
+  }
+
+  bool get _hasAndroidViewport =>
+      isAndroid && parent.target?.connType == ConnType.defaultConn;
+
+  Size get _androidDisplaySize =>
+      Size(getDisplayWidth().toDouble(), getDisplayHeight().toDouble());
+
+  void _centerAndroidCanvas(Size display) {
+    if (size.isEmpty || display.isEmpty) return;
+    _scale = max(_scale, androidRemoteMinScale(size, display));
+    _x = (size.width - display.width * _scale) / 2;
+    _y = (size.height - display.height * _scale) / 2;
   }
 
   // For reset canvas to the last view style
@@ -2824,6 +2858,7 @@ class CanvasModel with ChangeNotifier {
       _x = targetOffset.dx;
       _y = targetOffset.dy;
       _scale = targetScale;
+      if (_hasAndroidViewport) _centerAndroidCanvas(_androidDisplaySize);
       _offsetBeforeMobileSoftKeyboard = null;
       _scaleBeforeMobileSoftKeyboard = null;
       notifyListeners();

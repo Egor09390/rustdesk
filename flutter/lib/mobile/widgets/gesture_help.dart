@@ -298,10 +298,14 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Mouse Drag")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
+                              isAndroid
+                                  ? GestureIcons.iconGestureFDragUpDown_
+                                  : GestureIcons.iconGestureFThreeFingers,
+                              isAndroid
+                                  ? '${translate("Two-Finger Move")} ↕'
+                                  : translate("Three-Finger vertically"),
                               translate("Mouse Wheel")),
-                          GestureInfo(
+                          if (!isAndroid) GestureInfo(
                               width,
                               GestureIcons.iconGestureFDrag,
                               translate("Two-Finger Move"),
@@ -330,10 +334,14 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Mouse Drag")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
+                              isAndroid
+                                  ? GestureIcons.iconGestureFDragUpDown_
+                                  : GestureIcons.iconGestureFThreeFingers,
+                              isAndroid
+                                  ? '${translate("Two-Finger Move")} ↕'
+                                  : translate("Three-Finger vertically"),
                               translate("Mouse Wheel")),
-                          GestureInfo(
+                          if (!isAndroid) GestureInfo(
                               width,
                               GestureIcons.iconGestureFDrag,
                               translate("Two-Finger Move"),

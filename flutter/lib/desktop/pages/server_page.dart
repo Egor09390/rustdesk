@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/windows_cm_presentation.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -18,6 +19,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../common.dart';
 import '../../common/widgets/chat_page.dart';
+import '../../main.dart'
+    show setWindowsCmDetails, usesCompactWindowsCm, windowsCmPresentationState;
 import '../../models/file_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
@@ -175,6 +178,44 @@ class ConnectionManagerState extends State<ConnectionManager>
   @override
   Widget build(BuildContext context) {
     final serverModel = Provider.of<ServerModel>(context);
+    if (!usesCompactWindowsCm) return _buildManager(serverModel);
+    return ValueListenableBuilder<WindowsCmPresentation>(
+      valueListenable: windowsCmPresentationState,
+      builder: (context, mode, _) {
+        if (mode == WindowsCmPresentation.compact) {
+          return _buildWindowsConnectionStatus();
+        }
+        return _buildManager(
+          serverModel,
+          canCollapse: mode == WindowsCmPresentation.details &&
+              serverModel.clients.any((c) => c.authorized && !c.disconnected),
+        );
+      },
+    );
+  }
+
+  Widget _buildWindowsConnectionStatus() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Icon(Icons.link, color: MyTheme.accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '${translate('Incoming connection')} · ${translate('Connected')}',
+            ),
+          ),
+          TextButton(
+            onPressed: () => setWindowsCmDetails(true),
+            child: Text(translate('Open')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildManager(ServerModel serverModel, {bool canCollapse = false}) {
     pointerHandler(PointerEvent e) {
       if (serverModel.cmHiddenTimer != null) {
         serverModel.cmHiddenTimer!.cancel();
@@ -200,13 +241,19 @@ class ConnectionManagerState extends State<ConnectionManager>
             child: DesktopTab(
               showTitle: false,
               showMaximize: false,
-              showMinimize: true,
+              showMinimize: !isWindows,
               showClose: true,
               onWindowCloseButton: handleWindowCloseButton,
               controller: serverModel.tabController,
               selectedBorderColor: MyTheme.accent,
               maxLabelWidth: 100,
-              tail: null, //buildScrollJumper(),
+              tail: canCollapse
+                  ? IconButton(
+                      icon: const Icon(Icons.unfold_less),
+                      tooltip: translate('Minimize'),
+                      onPressed: () => setWindowsCmDetails(false),
+                    )
+                  : null,
               tabBuilder: (key, icon, label, themeConf) {
                 final client = serverModel.clients
                     .firstWhereOrNull((client) => client.id.toString() == key);

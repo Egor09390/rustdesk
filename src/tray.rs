@@ -1,13 +1,37 @@
 use crate::client::translate;
 #[cfg(windows)]
 use crate::ipc::Data;
-#[cfg(windows)]
-use hbb_common::tokio;
-use hbb_common::{allow_err, log};
 use base::config::keys;
-use std::sync::{Arc, Mutex};
 #[cfg(windows)]
-use std::time::Duration;
+use hbb_common::{config::LocalConfig, tokio};
+use hbb_common::{allow_err, log};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const HIDE_TRAY_WHEN_IDLE: &str = "allow-hide-tray-when-idle";
+#[cfg(windows)]
+const TRAY_STATUS_MAX_AGE: Duration = Duration::from_millis(750);
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct TrayStatus {
+    count: usize,
+    can_hide: bool,
+    observed_at: Instant,
+}
+
+#[cfg(windows)]
+impl TrayStatus {
+    fn is_fresh(self, now: Instant) -> bool {
+        now.duration_since(self.observed_at) < TRAY_STATUS_MAX_AGE
+    }
+}
+
+#[cfg(windows)]
+fn should_show_tray(status: Option<TrayStatus>, now: Instant) -> bool {
+    !status.is_some_and(|status| status.count == 0 && status.can_hide && status.is_fresh(now))
+}
 
 pub fn start_tray() {
     if crate::ui_interface::get_builtin_option(keys::OPTION_HIDE_TRAY) == "Y" {
@@ -96,12 +120,41 @@ fn make_tray() -> hbb_common::ResultType<()> {
             )
         }
     };
-    let mut _tray_icon: Arc<Mutex<Option<TrayIcon>>> = Default::default();
+    let create_tray = move |count| {
+        let mut builder = TrayIconBuilder::new()
+            .with_id(crate::get_app_name().to_lowercase())
+            .with_menu(Box::new(tray_menu.clone()))
+            .with_tooltip(tooltip(count))
+            .with_icon(icon.clone());
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.with_icon_as_template(true);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Required since tray-icon 0.17 (fixes #15215, #15222, #15410).
+            builder = builder.with_menu_on_left_click(false);
+        }
+        match builder.build() {
+            Ok(tray) => Some(tray),
+            Err(err) => {
+                log::error!("Failed to create tray icon: {}", err);
+                None
+            }
+        }
+    };
+    let mut _tray_icon: Option<TrayIcon> = None;
 
     let menu_channel = MenuEvent::receiver();
     let tray_channel = TrayEvent::receiver();
     #[cfg(windows)]
-    let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Data>();
+    let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Option<TrayStatus>>();
+    #[cfg(windows)]
+    let mut latest_status = None;
+    #[cfg(windows)]
+    let mut last_tooltip_count = 0;
+    #[cfg(windows)]
+    let mut next_tray_creation = Instant::now();
 
     let open_func = move || {
         if cfg!(not(feature = "flutter")) {
@@ -130,9 +183,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
     };
 
     #[cfg(windows)]
-    std::thread::spawn(move || {
-        start_query_session_count(ipc_sender.clone());
-    });
+    std::thread::spawn(move || start_query_session_count(ipc_sender));
     #[cfg(windows)]
     let mut last_click = std::time::Instant::now();
     #[cfg(target_os = "macos")]
@@ -153,28 +204,11 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
             // We create the icon once the event loop is actually running
             // to prevent issues like https://github.com/tauri-apps/tray-icon/issues/90
-            let mut builder = TrayIconBuilder::new()
-                .with_id(crate::get_app_name().to_lowercase())
-                .with_menu(Box::new(tray_menu.clone()))
-                .with_tooltip(tooltip(0))
-                .with_icon(icon.clone());
-            #[cfg(target_os = "macos")]
+            _tray_icon = create_tray(0);
+            #[cfg(windows)]
             {
-                builder = builder.with_icon_as_template(true);
+                next_tray_creation = Instant::now() + Duration::from_secs(1);
             }
-            #[cfg(target_os = "windows")]
-            {
-                // Required since tray-icon 0.17
-                // Fixes #15215, #15222, #15410
-                builder = builder.with_menu_on_left_click(false);
-            }
-            let tray = builder.build();
-            match tray {
-                Ok(tray) => _tray_icon = Arc::new(Mutex::new(Some(tray))),
-                Err(err) => {
-                    log::error!("Failed to create tray icon: {}", err);
-                }
-            };
 
             // We have to request a redraw here to have the icon actually show up.
             // Tao only exposes a redraw method on the Window so we use core-foundation directly.
@@ -200,22 +234,14 @@ fn make_tray() -> hbb_common::ResultType<()> {
                     // this process with `std::process::exit`, which skips the
                     // destructor that would remove it, leaving a ghost icon behind.
                     #[cfg(windows)]
-                    let _ = _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_visible(false));
+                    let _ = _tray_icon.as_mut().map(|t| t.set_visible(false));
                     if !crate::platform::uninstall_service(false, false) {
                         *control_flow = ControlFlow::Exit;
                     }
                     // Still alive, so stopping the service failed or was cancelled
                     // in the UAC prompt. Show the icon again.
                     #[cfg(windows)]
-                    let _ = _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_visible(true));
+                    let _ = _tray_icon.as_mut().map(|t| t.set_visible(true));
                 } else if event.id == open_i.id() {
                     open_func();
                 }
@@ -247,16 +273,33 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         #[cfg(windows)]
-        if let Ok(data) = ipc_receiver.try_recv() {
-            match data {
-                Data::ControlledSessionCount(count) => {
-                    _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_tooltip(Some(tooltip(count))));
+        {
+            loop {
+                match ipc_receiver.try_recv() {
+                    Ok(status) => latest_status = status,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        latest_status = None;
+                        break;
+                    }
                 }
-                _ => {}
+            }
+            let now = Instant::now();
+            let count = latest_status
+                .filter(|status| status.is_fresh(now))
+                .map_or(0, |status| status.count);
+            if !should_show_tray(latest_status, now) {
+                // Dropping the icon also prevents Explorer from restoring it on restart.
+                _tray_icon = None;
+                next_tray_creation = now;
+            } else if let Some(tray) = _tray_icon.as_mut() {
+                if count != last_tooltip_count && tray.set_tooltip(Some(tooltip(count))).is_ok() {
+                    last_tooltip_count = count;
+                }
+            } else if now >= next_tray_creation {
+                _tray_icon = create_tray(count);
+                last_tooltip_count = count;
+                next_tray_creation = now + Duration::from_secs(1);
             }
         }
     });
@@ -264,37 +307,57 @@ fn make_tray() -> hbb_common::ResultType<()> {
 
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
-async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
-    let mut last_count = 0;
+async fn start_query_session_count(sender: std::sync::mpsc::Sender<Option<TrayStatus>>) {
+    let supports_idle_hiding =
+        cfg!(feature = "flutter") && crate::platform::windows::is_cur_exe_the_installed();
     loop {
         if let Ok(mut c) = crate::ipc::connect(1000, "").await {
-            let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
+            let mut previous_idle = false;
             loop {
-                tokio::select! {
-                    res = c.next() => {
-                        match res {
-                            Err(err) => {
-                                log::error!("ipc connection closed: {}", err);
-                                break;
+                let hide_when_idle = supports_idle_hiding
+                    && LocalConfig::get_option_from_file(HIDE_TRAY_WHEN_IDLE) == "Y";
+                let result = tokio::time::timeout(Duration::from_millis(450), async {
+                    let can_hide = if hide_when_idle {
+                        c.send(&Data::Config(("hide_cm".to_owned(), None)))
+                            .await
+                            .ok()?;
+                        match c.next().await.ok()? {
+                            Some(Data::Config((name, value))) if name == "hide_cm" => {
+                                // The server omits this value when hiding the CM is unavailable.
+                                matches!(value.as_deref(), None | Some("false"))
                             }
-
-                            Ok(Some(Data::ControlledSessionCount(count))) => {
-                                if count != last_count {
-                                    last_count = count;
-                                    sender.send(Data::ControlledSessionCount(count)).ok();
-                                }
-                            }
-                            _ => {}
+                            _ => return None,
                         }
-                    }
-
-                    _ = timer.tick() => {
-                        c.send(&Data::ControlledSessionCount(0)).await.ok();
-                    }
+                    } else {
+                        false
+                    };
+                    c.send(&Data::ControlledSessionCount(0)).await.ok()?;
+                    let Some(Data::ControlledSessionCount(count)) = c.next().await.ok()? else {
+                        return None;
+                    };
+                    Some((count, can_hide))
+                })
+                .await;
+                let Ok(Some((count, can_hide))) = result else {
+                    break;
+                };
+                let idle = count == 0 && can_hide;
+                let status = TrayStatus {
+                    count,
+                    can_hide: idle && previous_idle,
+                    observed_at: Instant::now(),
+                };
+                if sender.send(Some(status)).is_err() {
+                    return;
                 }
+                previous_idle = idle;
+                tokio::time::sleep(Duration::from_millis(350)).await;
             }
         }
-        hbb_common::sleep(1.).await;
+        if sender.send(None).is_err() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -315,4 +378,45 @@ fn load_icon_from_asset() -> Option<image::DynamicImage> {
         }
     }
     None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hides_only_when_the_host_confirms_idle_and_the_option_allows_it() {
+        let now = Instant::now();
+        let idle = TrayStatus {
+            count: 0,
+            can_hide: true,
+            observed_at: now,
+        };
+
+        assert!(!should_show_tray(Some(idle), now));
+        assert!(should_show_tray(
+            Some(TrayStatus {
+                can_hide: false,
+                ..idle
+            }),
+            now
+        ));
+        assert!(should_show_tray(
+            Some(TrayStatus { count: 1, ..idle }),
+            now
+        ));
+    }
+
+    #[test]
+    fn shows_the_tray_when_the_host_is_unknown_or_the_last_read_has_expired() {
+        let now = Instant::now();
+        let stale = TrayStatus {
+            count: 0,
+            can_hide: true,
+            observed_at: now - TRAY_STATUS_MAX_AGE,
+        };
+
+        assert!(should_show_tray(None, now));
+        assert!(should_show_tray(Some(stale), now));
+    }
 }
