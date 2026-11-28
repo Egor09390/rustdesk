@@ -117,7 +117,7 @@ void main() {
   });
 
   for (final width in [280.0, 384.0, 720.0]) {
-    testWidgets('Android toolbar separates the menu and arrow at width $width',
+    testWidgets('Android toolbar spaces the controls at width $width',
         (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 640);
@@ -138,8 +138,8 @@ void main() {
                   controls: [
                     for (final icon in [
                       Icons.clear,
-                      Icons.keyboard,
                       Icons.tv,
+                      Icons.keyboard,
                       Icons.mouse,
                       Icons.more_vert,
                     ])
@@ -164,6 +164,7 @@ void main() {
       final viewport = tester.getRect(find.byType(Scaffold));
       final first =
           tester.getRect(find.widgetWithIcon(IconButton, Icons.clear));
+      final display = tester.getRect(find.widgetWithIcon(IconButton, Icons.tv));
       final keyboard =
           tester.getRect(find.widgetWithIcon(IconButton, Icons.keyboard));
       final mouse = tester.getRect(find.widgetWithIcon(IconButton, Icons.mouse));
@@ -171,7 +172,11 @@ void main() {
       final last = tester.getRect(menu);
       final collapse = find.widgetWithIcon(IconButton, Icons.expand_more);
       final arrow = tester.getRect(collapse);
-      expect(keyboard.left - first.right, closeTo(first.width / 8, 0.01));
+      final centerGap = keyboard.left - display.right;
+      expect(display.left - first.right, closeTo(first.width / 8, 0.01));
+      expect(centerGap, greaterThanOrEqualTo(5));
+      expect(mouse.left - keyboard.right, closeTo(centerGap, 0.01));
+      expect(keyboard.center.dx, closeTo(viewport.center.dx, 0.01));
       expect(last.left - mouse.right, closeTo(last.width / 8, 0.01));
       expect(last.right, lessThan(arrow.left));
       expect((first.left + last.right) / 2, closeTo(viewport.center.dx, 0.01));

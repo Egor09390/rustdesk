@@ -812,8 +812,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         icon: const Icon(Icons.clear),
         onPressed: () => clientClose(sessionId, gFFI),
       ),
+      display,
       if (!ffiModel.viewOnly && ffiModel.keyboard) ...[
-        keyboard,
         if (ffiModel.isPeerAndroid) ...[
           IconButton(
             color: Colors.white,
@@ -821,17 +821,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             onPressed: () =>
                 gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI),
           ),
-          display,
+          keyboard,
         ] else ...[
-          display,
+          keyboard,
           IconButton(
             color: Colors.white,
             icon: Icon(ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
             onPressed: () => setState(() => _showGestureHelp = true),
           ),
         ],
-      ] else
-        display,
+      ],
       IconButton(
         color: Colors.white,
         icon: const Icon(Icons.more_vert),

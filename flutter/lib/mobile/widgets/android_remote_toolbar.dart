@@ -26,17 +26,25 @@ class AndroidRemoteToolbar extends StatelessWidget {
               .clamp(0.0, 48.0)
               .toDouble();
           final edgeGap = controls.length > 2 ? buttonWidth / 8 : 0.0;
+          final centerGap = buttonWidth / 6;
+          final centerGaps = controls.length > 3 ? controls.length - 3 : 0;
           return Row(
             textDirection: TextDirection.ltr,
             children: [
               const Spacer(),
               SizedBox(
-                width: controls.length * buttonWidth + 2 * edgeGap,
+                width: controls.length * buttonWidth +
+                    2 * edgeGap +
+                    centerGaps * centerGap,
                 child: expanded
                     ? Row(children: [
                         for (var i = 0; i < controls.length; i++) ...[
-                          if (i == 1 || i == controls.length - 1)
-                            SizedBox(width: edgeGap),
+                          if (i > 0)
+                            SizedBox(
+                              width: i == 1 || i == controls.length - 1
+                                  ? edgeGap
+                                  : centerGap,
+                            ),
                           SizedBox(width: buttonWidth, child: controls[i]),
                         ],
                       ])
