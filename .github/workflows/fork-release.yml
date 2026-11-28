@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     if: ${{ github.repository != 'rustdesk/rustdesk' && github.ref_name == 'fork-release' }}
+    # GitHub validates permissions for every job in the reusable workflow, even skipped jobs.
+    permissions:
+      contents: write
     uses: ./.github/workflows/flutter-build.yml
     with:
       fork-release: true
