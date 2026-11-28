@@ -1,9 +1,121 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_keyboard.dart';
 import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
 import 'package:flutter_hbb/mobile/widgets/android_remote_toolbar.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Android opens the keyboard once and returns focus when closed',
+      (tester) async {
+    final editor = FocusNode();
+    final remote = FocusNode();
+    final text = TextEditingController();
+    addTearDown(editor.dispose);
+    addTearDown(remote.dispose);
+    addTearDown(text.dispose);
+
+    final allowed = Completer<bool>();
+    var enableRequests = 0;
+    var focusRequests = 0;
+    final keyboard = AndroidRemoteKeyboard(
+      editor: editor,
+      remote: remote,
+      allowInput: () {
+        enableRequests++;
+        return allowed.future;
+      },
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Column(children: [
+          Focus(focusNode: remote, child: const SizedBox()),
+          SizedBox(
+            width: 0,
+            height: 0,
+            child: TextField(focusNode: editor, controller: text),
+          ),
+        ]),
+      ),
+    ));
+    remote.requestFocus();
+    await tester.pump();
+    tester.testTextInput.log.clear();
+
+    final first = keyboard.show(beforeFocus: () {
+      focusRequests++;
+      text.value = const TextEditingValue(
+        text: 'seed',
+        selection: TextSelection.collapsed(offset: 4),
+      );
+    });
+    await keyboard.show(beforeFocus: () => focusRequests++);
+    expect(enableRequests, 1);
+    expect(remote.hasPrimaryFocus, isTrue);
+    expect(tester.testTextInput.log, isEmpty);
+
+    allowed.complete(true);
+    await first;
+    await tester.pump();
+    final connectionRequests = tester.testTextInput.log.where((call) =>
+        call.method == 'TextInput.setClient' ||
+        call.method == 'TextInput.show' ||
+        call.method == 'TextInput.hide' ||
+        call.method == 'TextInput.clearClient');
+    final initialRequests = connectionRequests.length;
+    await keyboard.show(beforeFocus: () => focusRequests++);
+    await tester.pump();
+    expect(focusRequests, 1);
+    expect(editor.hasPrimaryFocus, isTrue);
+    expect(connectionRequests, hasLength(initialRequests));
+    expect(
+      tester.testTextInput.log
+          .where((call) => call.method == 'TextInput.setClient'),
+      hasLength(1),
+    );
+    expect(
+      tester.testTextInput.log.where((call) => call.method == 'TextInput.show'),
+      isNotEmpty,
+    );
+    expect(
+      tester.testTextInput.log.where((call) => call.method == 'TextInput.hide'),
+      isEmpty,
+    );
+
+    keyboard.dismiss();
+    await tester.pump();
+    expect(remote.hasPrimaryFocus, isTrue);
+    expect(
+      tester.testTextInput.log.where((call) => call.method == 'TextInput.hide'),
+      hasLength(1),
+    );
+  });
+
+  testWidgets('dismissing a pending Android keyboard does not reopen it',
+      (tester) async {
+    final editor = FocusNode();
+    final remote = FocusNode();
+    addTearDown(editor.dispose);
+    addTearDown(remote.dispose);
+    final allowed = Completer<bool>();
+    final keyboard = AndroidRemoteKeyboard(
+      editor: editor,
+      remote: remote,
+      allowInput: () => allowed.future,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: TextField(focusNode: editor)),
+    ));
+
+    final show = keyboard.show(beforeFocus: () => fail('Unexpected reopen'));
+    keyboard.dismiss();
+    allowed.complete(true);
+    await show;
+    await tester.pump();
+    expect(editor.hasFocus, isFalse);
+  });
+
   for (final width in [280.0, 384.0, 720.0]) {
     testWidgets('Android toolbar separates the menu and arrow at width $width',
         (tester) async {
@@ -26,8 +138,8 @@ void main() {
                   controls: [
                     for (final icon in [
                       Icons.clear,
-                      Icons.tv,
                       Icons.keyboard,
+                      Icons.tv,
                       Icons.mouse,
                       Icons.more_vert,
                     ])
@@ -52,10 +164,15 @@ void main() {
       final viewport = tester.getRect(find.byType(Scaffold));
       final first =
           tester.getRect(find.widgetWithIcon(IconButton, Icons.clear));
+      final keyboard =
+          tester.getRect(find.widgetWithIcon(IconButton, Icons.keyboard));
+      final mouse = tester.getRect(find.widgetWithIcon(IconButton, Icons.mouse));
       final menu = find.widgetWithIcon(IconButton, Icons.more_vert);
       final last = tester.getRect(menu);
       final collapse = find.widgetWithIcon(IconButton, Icons.expand_more);
       final arrow = tester.getRect(collapse);
+      expect(keyboard.left - first.right, closeTo(first.width / 8, 0.01));
+      expect(last.left - mouse.right, closeTo(last.width / 8, 0.01));
       expect(last.right, lessThan(arrow.left));
       expect((first.left + last.right) / 2, closeTo(viewport.center.dx, 0.01));
       expect(arrow.center.dx, closeTo((last.right + viewport.right) / 2, 0.01));

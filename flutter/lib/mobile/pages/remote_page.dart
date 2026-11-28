@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/android_remote_keyboard.dart';
 import 'package:flutter_hbb/mobile/widgets/android_remote_session.dart';
 import 'package:flutter_hbb/mobile/widgets/android_remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
@@ -96,6 +97,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   double _androidScrollSensitivity = kDefaultAndroidScrollSensitivity;
   String _value = '';
   Orientation? _currentOrientation;
+  Timer? _orientationTimer;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
@@ -103,8 +105,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   final keyboardVisibilityController = KeyboardVisibilityController();
   late final StreamSubscription<bool> keyboardSubscription;
-  final FocusNode _mobileFocusNode = FocusNode();
+  final FocusNode _mobileFocusNode = FocusNode(skipTraversal: isAndroid);
   final FocusNode _physicalFocusNode = FocusNode();
+  late final _androidKeyboard = AndroidRemoteKeyboard(
+    editor: _mobileFocusNode,
+    remote: _physicalFocusNode,
+    allowInput: () => gFFI.invokeMethod("enable_soft_keyboard", true),
+  );
   var _showEdit = false; // use soft keyboard
 
   Worker? _waylandKeyboardGateWorker;
@@ -196,6 +203,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Future<void> dispose() async {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
+    _orientationTimer?.cancel();
+    if (isAndroid) _androidKeyboard.cancelPendingShow();
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
@@ -271,6 +280,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.keyboardInputAllowed = false;
 
     // Ensure soft keyboard is not active before user confirms.
+    if (isAndroid) _androidKeyboard.cancelPendingShow();
     _showEdit = false;
     gFFI.invokeMethod("enable_soft_keyboard", false);
     _mobileFocusNode.unfocus();
@@ -292,6 +302,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   void onSoftKeyboardChanged(bool visible) {
+    if (!mounted) return;
+    if (isAndroid) {
+      if (!visible && !_androidKeyboard.isOpening && _showEdit) {
+        _dismissRemoteEditor();
+      } else {
+        setState(() {});
+      }
+      return;
+    }
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -413,7 +432,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 content == '【】')) {
           // can not only input content[0], because when input ], [ are also auo insert, which cause ] never be input
           bind.sessionInputString(sessionId: sessionId, value: content);
-          _openKeyboardUnlocked();
+          if (isAndroid) {
+            _resetAndroidKeyboardText();
+          } else {
+            _openKeyboardUnlocked();
+          }
           return;
         }
         bind.sessionInputString(sessionId: sessionId, value: content);
@@ -425,7 +448,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   // handle mobile virtual keyboard
   void handleSoftKeyboardInput(String newValue) {
-    if (!inputModel.keyboardInputAllowed) {
+    if (!inputModel.keyboardInputAllowed || (isAndroid && !_showEdit)) {
       return;
     }
     if (isIOS) {
@@ -471,6 +494,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _openKeyboardUnlocked() {
     inputModel.keyboardInputAllowed = true;
+    if (isAndroid) {
+      unawaited(_androidKeyboard.show(beforeFocus: () {
+        _resetAndroidKeyboardText();
+        setState(() => _showEdit = true);
+      }));
+      return;
+    }
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
     _value = initText;
@@ -487,6 +517,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             overlays: SystemUiOverlay.values);
         _mobileFocusNode.requestFocus();
       });
+    });
+  }
+
+  void _resetAndroidKeyboardText() {
+    _value = initText;
+    _textController.value = TextEditingValue(
+      text: _value,
+      selection: TextSelection.collapsed(offset: _value.length),
+    );
+  }
+
+  void _dismissRemoteEditor() {
+    if (isAndroid) _androidKeyboard.dismiss();
+    setState(() => _showEdit = false);
+  }
+
+  void _updateAndroidRemoteOrientation(Orientation orientation) {
+    if (_currentOrientation == orientation) return;
+    _currentOrientation = orientation;
+    _orientationTimer?.cancel();
+    _orientationTimer = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted) return;
+      gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI);
+      gFFI.canvasModel.updateViewStyle();
     });
   }
 
@@ -531,6 +585,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   elevation: isAndroid ? 0 : null,
                   highlightElevation: isAndroid ? 0 : null,
                   onPressed: () {
+                    if (isAndroid && keyboardIsVisible) {
+                      _androidKeyboard.dismiss();
+                      return;
+                    }
                     setState(() {
                       if (keyboardIsVisible) {
                         _showEdit = false;
@@ -575,7 +633,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             bottom: !isAndroid || _showGestureHelp,
                             child:
                                 OrientationBuilder(builder: (ctx, orientation) {
-                              if (_currentOrientation != orientation) {
+                              if (isAndroid) {
+                                final display = View.of(ctx).display.size;
+                                // IME resizing can make the content wider than
+                                // it is tall without rotating the display.
+                                _updateAndroidRemoteOrientation(
+                                  display.width > display.height
+                                      ? Orientation.landscape
+                                      : Orientation.portrait,
+                                );
+                              } else if (_currentOrientation != orientation) {
                                 Timer(const Duration(milliseconds: 200), () {
                                   gFFI.dialogManager
                                       .resetMobileActionsOverlay(ffi: gFFI);
@@ -730,22 +797,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       icon: const Icon(Icons.keyboard),
       onPressed: openKeyboard,
     );
+    final display = IconButton(
+      color: Colors.white,
+      icon: const Icon(Icons.tv),
+      onPressed: () {
+        _dismissRemoteEditor();
+        showOptions(context, widget.id, gFFI.dialogManager,
+            onCalls: _openAndroidCalls);
+      },
+    );
     final controls = [
       IconButton(
         color: Colors.white,
         icon: const Icon(Icons.clear),
         onPressed: () => clientClose(sessionId, gFFI),
       ),
-      IconButton(
-        color: Colors.white,
-        icon: const Icon(Icons.tv),
-        onPressed: () {
-          setState(() => _showEdit = false);
-          showOptions(context, widget.id, gFFI.dialogManager,
-              onCalls: _openAndroidCalls);
-        },
-      ),
       if (!ffiModel.viewOnly && ffiModel.keyboard) ...[
+        keyboard,
         if (ffiModel.isPeerAndroid) ...[
           IconButton(
             color: Colors.white,
@@ -753,22 +821,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             onPressed: () =>
                 gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI),
           ),
-          keyboard,
+          display,
         ] else ...[
-          keyboard,
+          display,
           IconButton(
             color: Colors.white,
             icon: Icon(ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
             onPressed: () => setState(() => _showGestureHelp = true),
           ),
         ],
-      ],
+      ] else
+        display,
       IconButton(
         color: Colors.white,
         icon: const Icon(Icons.more_vert),
         tooltip: translate('Control Actions'),
         onPressed: () {
-          setState(() => _showEdit = false);
+          _dismissRemoteEditor();
           showActions(widget.id);
         },
       ),
@@ -825,7 +894,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             SizedBox(
               width: 0,
               height: 0,
-              child: !_showEdit
+              child: !isAndroid && !_showEdit
                   ? Container()
                   : TextFormField(
                       textInputAction: TextInputAction.newline,
@@ -835,7 +904,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       // https://github.com/flutter/flutter/issues/139143
                       // https://github.com/flutter/flutter/issues/146540
                       // enableSuggestions: false,
-                      autofocus: true,
+                      autofocus: !isAndroid,
                       focusNode: _mobileFocusNode,
                       maxLines: null,
                       controller: _textController,
@@ -1028,7 +1097,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   onPressedTextChat(String id, {bool requestSoftKeyboard = true}) {
     if (gFFI.chatModel.chatWindowOverlayEntry == null) {
-      setState(() => _showEdit = false);
+      _dismissRemoteEditor();
     }
     gFFI.chatModel.changeCurrentKey(MessageKey(id, ChatModel.clientModeID));
     gFFI.chatModel.toggleChatOverlay(requestSoftKeyboard: requestSoftKeyboard);
